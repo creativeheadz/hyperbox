@@ -158,22 +158,27 @@ pub fn sending(stored: &Value) -> Option<Sending> {
         }
     } else {
         let mail = stored.get(MAIL_HTML).and_then(Value::as_str);
-        let (html, text) = match Signature::from_stored(stored) {
+        let (html, text, allow_remote_images) = match Signature::from_stored(stored) {
             Ok(sig) => {
                 let html = match mail {
                     Some(mail) => mail.to_owned(),
                     None => crate::signature_editor::mail_html(&sig)?,
                 };
-                (html, hyperbox_signature::text_part(&sig))
+                let allow_remote = sig.design == hyperbox_signature::Design::Custom;
+                (html, hyperbox_signature::text_part(&sig), allow_remote)
             }
             // A newer Hyperbox wrote it: its mail HTML still goes out as it is.
             Err(_) => {
                 let html = mail?.to_owned();
                 let text = Rich::parse(&html).text();
-                (html, text)
+                (html, text, false)
             }
         };
-        let clean = sanitize(&html, &Policy::default()).ok()?.html;
+        let policy = Policy {
+            allow_remote_images,
+            ..Policy::default()
+        };
+        let clean = sanitize(&html, &policy).ok()?.html;
         Sending {
             html: clean,
             text: text.trim().to_owned(),

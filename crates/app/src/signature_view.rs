@@ -168,15 +168,23 @@ impl qobject::SignatureView {
 
     fn fetch_image(self: Pin<&mut Self>, url: &QUrl) {
         let target = url.to_string();
-        if !hyperbox_signature::is_hosted_image(&target) {
+        let hosted = hyperbox_signature::is_hosted_image(&target);
+        let custom_remote = !hosted
+            && hyperbox_signature::is_remote_image(&target)
+            && serde_json::from_str::<serde_json::Value>(&self.stored.to_string())
+                .ok()
+                .and_then(|v| Signature::from_stored(&v).ok())
+                .is_some_and(|sig| sig.design == hyperbox_signature::Design::Custom);
+        if !hosted && !custom_remote {
             return;
         }
         let url = url.clone();
         let qt = self.qt_thread();
         crate::thread_reader::image_runtime().spawn(async move {
             // An image saved a moment ago can still be on its way to the host: try again a few
-            // times before the card leaves a gap.
-            for wait in [0, 2, 5, 10] {
+            // times before the card leaves a gap. Remote custom images are fetched once.
+            let waits: &[u64] = if hosted { &[0, 2, 5, 10] } else { &[0] };
+            for &wait in waits {
                 tokio::time::sleep(std::time::Duration::from_secs(wait)).await;
                 if let Some(bytes) = crate::thread_reader::remote_image(&target).await {
                     let _ = qt.queue(move |view| {
@@ -185,7 +193,9 @@ impl qobject::SignatureView {
                     return;
                 }
             }
-            log::info!("signature: an image of the signature did not load from the image host");
+            if hosted {
+                log::info!("signature: an image of the signature did not load from the image host");
+            }
         });
     }
 
