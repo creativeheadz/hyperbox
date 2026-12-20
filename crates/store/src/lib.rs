@@ -282,6 +282,23 @@ impl Store for SqliteStore {
         tx.commit().db()
     }
 
+    fn clear_account_calendars(&mut self, account: AccountId) -> Result<()> {
+        let tx = self.conn.savepoint().db()?;
+        tx.execute(
+            "DELETE FROM calendar_seen_horizons WHERE calendar IN (SELECT id FROM calendars WHERE account = ?)",
+            [account.0],
+        )
+        .db()?;
+        tx.execute("DELETE FROM calendars WHERE account = ?", [account.0])
+            .db()?;
+        tx.execute(
+            "DELETE FROM calendar_checkpoints WHERE account = ?",
+            [account.0],
+        )
+        .db()?;
+        tx.commit().db()
+    }
+
     fn update_accounts(&mut self, accounts: &[Account]) -> Result<()> {
         let tx = self.conn.savepoint().db()?;
         for account in accounts {

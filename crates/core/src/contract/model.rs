@@ -43,6 +43,13 @@ pub struct Account {
     pub settings: serde_json::Value,
 }
 
+impl Account {
+    /// False for a standalone calendar account (`MailBackend::None`).
+    pub fn has_mail(&self) -> bool {
+        !matches!(self.mail.backend, MailBackend::None)
+    }
+}
+
 /// The provider an Account was set up for (docs/adr/0016 D2). It gives the OAuth issuer, and
 /// the provider profiles give each one its setup, help pages and semantics.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -139,6 +146,8 @@ pub enum MailBackend {
     Jmap {
         session: String,
     },
+    /// No mail backend: a standalone calendar account (for example Radicale / CalDAV).
+    None,
 }
 
 /// Where mail is sent.
@@ -153,6 +162,8 @@ pub enum SubmitBackend {
     /// JMAP `EmailSubmission` on the session of `MailBackend::Jmap` (contract v17). The server
     /// keeps the Sent copy. An Account sends over JMAP only when it reads over JMAP.
     Jmap,
+    /// No mail submission backend: a standalone calendar account.
+    None,
 }
 
 /// An SMTP submission server (contract v14a).

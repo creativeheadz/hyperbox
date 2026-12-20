@@ -455,7 +455,7 @@ impl View {
         if self.search.is_some() {
             return Ok(result);
         }
-        for account in store.accounts()? {
+        for account in store.accounts()?.into_iter().filter(|a| a.has_mail()) {
             let shown = match self.scope {
                 Some(scope) => scope == account.id,
                 None => mailbox::in_unified(&account),
@@ -1139,7 +1139,12 @@ impl qobject::ThreadListModel {
     fn replace_rows(mut self: Pin<&mut Self>, new: Vec<Row>) {
         let new = self.as_mut().with_sending(new);
         let grouping = self.grouping();
-        let accounts: Vec<AccountId> = service().accounts().iter().map(|a| a.id).collect();
+        let accounts: Vec<AccountId> = service()
+            .accounts()
+            .iter()
+            .filter(|a| a.has_mail())
+            .map(|a| a.id)
+            .collect();
         let new = display::arrange(new, grouping, &accounts);
         let old: Vec<ThreadId> = self.rows.iter().map(|r| r.thread.id).collect();
         let ids: Vec<ThreadId> = new.iter().map(|r| r.thread.id).collect();
@@ -1502,6 +1507,7 @@ impl qobject::ThreadListModel {
         let accounts: Vec<AccountId> = service()
             .accounts()
             .into_iter()
+            .filter(|a| a.has_mail())
             .map(|a| a.id)
             .filter(|a| scope.is_none_or(|s| s == *a))
             .collect();

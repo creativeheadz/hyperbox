@@ -21,7 +21,10 @@ const OFFLINE: Error = Error::Offline(String::new());
 async fn synced_then_offline(account: Account) -> Setup {
     let folders = match account.mail.backend {
         MailBackend::GmailRest => gmail_folders(),
-        MailBackend::Imap(_) | MailBackend::Graph | MailBackend::Jmap { .. } => imap_folders(),
+        MailBackend::Imap(_)
+        | MailBackend::Graph
+        | MailBackend::Jmap { .. }
+        | MailBackend::None => imap_folders(),
     };
     let travel = folders.last().unwrap().remote_id.clone();
     let fake = Fake::new(folders);

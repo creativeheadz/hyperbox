@@ -347,3 +347,186 @@ fn a_stop_in_the_middle_leaves_the_calendar_on_or_off_never_half() {
     drop(service);
     assert_eq!(saved_calendar(&open(dir.path(), locked, fake), id), None);
 }
+
+/// Builds a fake Radicale server with a non-email login (`admin`), 301 from `/.well-known/caldav`
+/// to `/`, and two event collections under `/admin/<uuid>/`.
+async fn fake_radicale(user: &str) -> FakeCalDav {
+    use hyperbox_conformance::caldav::Collection;
+    let mut fake = FakeCalDav::new();
+    fake.host(
+        "chronos.example.com",
+        DavState {
+            user: user.into(),
+            contexts: vec!["/".into()],
+            redirects: [("/.well-known/caldav/".into(), "/".into())].into(),
+            principal: Some(format!("/{user}/")),
+            home_href: Some(format!("/{user}/")),
+            home: Some(format!("/{user}/")),
+            collections: [
+                (
+                    "11111111-1111-1111-1111-111111111111/".into(),
+                    Collection::events("Personal"),
+                ),
+                (
+                    "22222222-2222-2222-2222-222222222222/".into(),
+                    Collection::events("Family"),
+                ),
+            ]
+            .into(),
+            ..DavState::default()
+        },
+    )
+    .await;
+    fake
+}
+
+#[test]
+fn standalone_radicale_account_adds_restarts_rejects_duplicate_and_removes() {
+    let dir = tempfile::tempdir().unwrap();
+    let secrets = Arc::new(MemorySecrets::new());
+    let fake = Arc::new(block_on(fake_radicale("admin")));
+    let service = open(dir.path(), secrets.clone(), fake.clone());
+
+    let (account, calendars) = service
+        .runtime
+        .block_on(service.add_caldav_account(
+            "Radicale",
+            "https://chronos.example.com/.well-known/caldav",
+            "admin",
+            PASSWORD.into(),
+        ))
+        .unwrap();
+    assert!(!account.has_mail());
+    assert_eq!(account.name, "Radicale");
+    assert_eq!(calendars.len(), 2);
+    assert_eq!(
+        caldav_info(&account),
+        Some((
+            "https://chronos.example.com/admin/".into(),
+            "chronos.example.com".into(),
+            "admin".into(),
+        ))
+    );
+    assert_eq!(
+        block_on(secrets.load(account.id, SecretKind::CalendarPassword))
+            .unwrap()
+            .as_deref(),
+        Some(PASSWORD)
+    );
+    // Adding the same home twice is refused as Duplicate.
+    let dup = service
+        .runtime
+        .block_on(service.add_caldav_account(
+            "Radicale copy",
+            "https://chronos.example.com/",
+            "admin",
+            PASSWORD.into(),
+        ))
+        .unwrap_err();
+    assert_eq!(dup, CaldavProblem::Duplicate);
+    // The standalone account does not satisfy `needs_setup` for mail.
+    assert!(service.needs_setup());
+    assert!(service.account_with_address(&account.address).is_none());
+
+    drop(service);
+    let restarted = open(dir.path(), secrets.clone(), fake);
+    let stored = restarted.account(account.id).expect("persisted");
+    assert!(!stored.has_mail());
+    assert_eq!(caldav_user(&stored), "admin");
+
+    restarted
+        .runtime
+        .block_on(restarted.remove_account(account.id))
+        .unwrap();
+    assert!(restarted.account(account.id).is_none());
+    assert_eq!(
+        block_on(secrets.load(account.id, SecretKind::CalendarPassword)).unwrap(),
+        None
+    );
+}
+
+#[test]
+fn custom_caldav_attaches_edits_and_disconnects_on_imap_account() {
+    let dir = tempfile::tempdir().unwrap();
+    let secrets = Arc::new(MemorySecrets::new());
+    let mail = imap("me@example.com", "imap.example.com", ProfileId::Generic);
+    let id = save(dir.path(), &mail, &secrets, "mail-pass");
+    let fake = Arc::new(block_on(fake_radicale("admin")));
+    let service = open(dir.path(), secrets.clone(), fake);
+
+    let (attached, cals) = service
+        .runtime
+        .block_on(service.connect_custom_caldav(
+            id,
+            "https://chronos.example.com/",
+            "admin",
+            PASSWORD.into(),
+        ))
+        .unwrap();
+    assert_eq!(cals.len(), 2);
+    assert_eq!(caldav_user(&attached), "admin");
+    assert_eq!(
+        block_on(secrets.load(id, SecretKind::CalendarPassword))
+            .unwrap()
+            .as_deref(),
+        Some(PASSWORD)
+    );
+    assert_eq!(
+        block_on(secrets.load(id, SecretKind::Password))
+            .unwrap()
+            .as_deref(),
+        Some("mail-pass")
+    );
+
+    service
+        .runtime
+        .block_on(service.disconnect_caldav_calendar(id))
+        .unwrap();
+    assert_eq!(saved_calendar(&service, id), None);
+    assert_eq!(
+        block_on(secrets.load(id, SecretKind::CalendarPassword)).unwrap(),
+        None
+    );
+    assert_eq!(
+        block_on(secrets.load(id, SecretKind::Password))
+            .unwrap()
+            .as_deref(),
+        Some("mail-pass")
+    );
+}
+
+#[test]
+fn multiple_individual_radicale_collection_urls_add_separately_without_colliding() {
+    let dir = tempfile::tempdir().unwrap();
+    let secrets = Arc::new(MemorySecrets::new());
+    let fake = Arc::new(block_on(fake_radicale("admin")));
+    let service = open(dir.path(), secrets, fake);
+
+    let url1 = "https://chronos.example.com/admin/11111111-1111-1111-1111-111111111111/";
+    let url2 = "https://chronos.example.com/admin/22222222-2222-2222-2222-222222222222/";
+
+    let (first, cals1) = service
+        .runtime
+        .block_on(service.add_caldav_account("", url1, "admin", PASSWORD.into()))
+        .unwrap();
+    assert_eq!(first.name, "Personal");
+    assert_eq!(cals1.len(), 1);
+    assert_eq!(
+        first.calendar.as_ref().unwrap().discovered["quirks"]["single_collection"],
+        true
+    );
+
+    let (second, cals2) = service
+        .runtime
+        .block_on(service.add_caldav_account("", url2, "admin", PASSWORD.into()))
+        .unwrap();
+    assert_ne!(first.id, second.id);
+    assert_eq!(second.name, "Family");
+    assert_eq!(cals2.len(), 1);
+
+    let dup = service
+        .runtime
+        .block_on(service.add_caldav_account("", url1, "admin", PASSWORD.into()))
+        .unwrap_err();
+    assert_eq!(dup, CaldavProblem::Duplicate);
+}

@@ -55,6 +55,15 @@ pub use net::{Net, Srv, SystemNet};
 pub use sync::{Coverage, Cursor, Fetched, Object, Page, Run};
 pub use write::{Deleted, Put, Written};
 
+/// True for a plain `http://` URL pointing strictly to the local loopback interface
+/// (`localhost`, `127.0.0.1`, `[::1]`), e.g. a local Radicale instance.
+pub fn is_loopback_http(url: &Url) -> bool {
+    url.scheme() == "http"
+        && url.host_str().is_some_and(|h| {
+            h.eq_ignore_ascii_case("localhost") || h == "127.0.0.1" || h == "[::1]"
+        })
+}
+
 /// One account's calendar home.
 pub struct CalDav {
     dav: dav::Dav,
@@ -78,7 +87,7 @@ impl CalDav {
         home: Url,
         quirks: Quirks,
     ) -> Result<Self> {
-        if home.scheme() != "https" {
+        if home.scheme() != "https" && !is_loopback_http(&home) {
             return Err(error::plain_http());
         }
         Ok(Self {

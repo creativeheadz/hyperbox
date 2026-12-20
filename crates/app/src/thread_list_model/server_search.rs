@@ -152,7 +152,7 @@ impl qobject::ThreadListModel {
             for a in s
                 .accounts()
                 .into_iter()
-                .filter(|a| scope.is_none_or(|id| id == a.id))
+                .filter(|a| a.has_mail() && scope.is_none_or(|id| id == a.id))
             {
                 let page = tokio::select! {
                     _ = cancelled.changed() => return,
@@ -260,7 +260,7 @@ impl qobject::ThreadListModel {
                 for a in s
                     .accounts()
                     .into_iter()
-                    .filter(|a| scope.is_none_or(|id| id == a.id))
+                    .filter(|a| a.has_mail() && scope.is_none_or(|id| id == a.id))
                 {
                     let page = saved.remove(&a.id);
                     let fresh = page

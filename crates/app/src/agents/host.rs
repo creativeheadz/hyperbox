@@ -430,6 +430,7 @@ impl AppHost {
         self.s()
             .accounts()
             .into_iter()
+            .filter(|a| a.has_mail())
             .flat_map(|a| {
                 let identities = a.identities.into_iter().map(|i| i.address.email);
                 std::iter::once(a.address).chain(identities)

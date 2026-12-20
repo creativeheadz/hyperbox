@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
-use hyperbox_caldav::{Credentials, Discovery, Found, Net, Quirks, Service, Step};
-use hyperbox_conformance::caldav::{Collection, DavState, FakeCalDav, credentials};
+use hyperbox_caldav::{Candidate, Credentials, Discovery, Found, Net, Quirks, Service, Step};
+use hyperbox_conformance::caldav::{Collection, DavState, FakeCalDav, PASSWORD, credentials};
 use hyperbox_core::contract::Error;
 
 use crate::discover;
@@ -15,6 +15,7 @@ const CYRUS: Quirks = Quirks {
     auth_error_for_missing: false,
     multiget_omits_missing: true,
     may_miss_deletions: false,
+    single_collection: false,
 };
 
 fn discovery(fake: &Arc<FakeCalDav>, credentials: Credentials) -> Discovery {
@@ -90,6 +91,7 @@ async fn icloud_gives_its_partition_host_and_quirks() {
             auth_error_for_missing: true,
             multiget_omits_missing: false,
             may_miss_deletions: false,
+            single_collection: false,
         }
     );
 }
@@ -384,4 +386,154 @@ async fn an_address_without_a_domain_is_invalid() {
         .unwrap_err();
 
     assert!(matches!(err, Error::Invalid(_)), "{err:?}");
+}
+
+/// Simulates a Radicale server: `/.well-known/caldav` returns 301 to `/`, `/` returns 401
+/// Basic realm="Radicale - Password Required", authenticated PROPFIND on `/` returns
+/// principal `/admin/`, PROPFIND on `/admin/` returns home `/admin/`, and PROPFIND Depth 1
+/// lists the user's `/admin/<uuid>/` event collections.
+#[tokio::test]
+async fn radicale_typed_url_discovers_principal_home_and_collections() {
+    let mut fake = FakeCalDav::new();
+    let collections = [
+        ("11111111-1111-1111-1111-111111111111/", "Personal"),
+        ("22222222-2222-2222-2222-222222222222/", "Family"),
+        ("33333333-3333-3333-3333-333333333333/", "Work"),
+        ("44444444-4444-4444-4444-444444444444/", "Bookings"),
+        ("55555555-5555-5555-5555-555555555555/", "Projects"),
+    ]
+    .into_iter()
+    .map(|(path, name)| (path.to_owned(), Collection::events(name)))
+    .collect();
+    fake.host(
+        "chronos.example.com",
+        DavState {
+            user: "admin".into(),
+            contexts: vec!["/".into()],
+            redirects: [("/.well-known/caldav/".into(), "/".into())].into(),
+            principal: Some("/admin/".into()),
+            home_href: Some("/admin/".into()),
+            home: Some("/admin/".into()),
+            collections,
+            ..DavState::default()
+        },
+    )
+    .await;
+    let fake = Arc::new(fake);
+    let creds = Credentials::new("admin", PASSWORD);
+    let discovery = discovery(&fake, creds.clone());
+
+    let found = discovery
+        .connect(Candidate::typed("https://chronos.example.com/.well-known/caldav").unwrap())
+        .await
+        .unwrap();
+    let service = service(found);
+    assert_eq!(
+        service.principal.as_str(),
+        "https://chronos.example.com/admin/"
+    );
+    assert_eq!(service.home.as_str(), "https://chronos.example.com/admin/");
+    assert!(!service.quirks.single_collection);
+
+    let calendars = hyperbox_caldav::CalDav::new(fake, creds, service.home, service.quirks)
+        .unwrap()
+        .calendars()
+        .await
+        .unwrap();
+    let mut names: Vec<_> = calendars.iter().map(|c| c.name.as_str()).collect();
+    names.sort();
+    assert_eq!(
+        names,
+        ["Bookings", "Family", "Personal", "Projects", "Work"]
+    );
+}
+
+/// Pasting an individual Radicale collection URL (`/admin/<uuid>/`, with or without trailing
+/// slash) connects only that single calendar collection instead of climbing up to `/admin/`.
+#[tokio::test]
+async fn radicale_individual_collection_url_connects_only_that_calendar() {
+    use hyperbox_caldav::Put;
+    use hyperbox_conformance::caldav::event;
+    use std::collections::HashMap;
+
+    let mut fake = FakeCalDav::new();
+    let mut personal = Collection::events("Personal");
+    personal.put("ev1.ics", &event("ev1", "Standup"));
+    let mut family = Collection::events("Family");
+    family.put("ev2.ics", &event("ev2", "Dinner"));
+    fake.host(
+        "chronos.example.com",
+        DavState {
+            user: "admin".into(),
+            contexts: vec!["/".into()],
+            principal: Some("/admin/".into()),
+            home_href: Some("/admin/".into()),
+            home: Some("/admin/".into()),
+            slash_redirects: true,
+            collections: [
+                ("11111111-1111-1111-1111-111111111111/".into(), personal),
+                ("22222222-2222-2222-2222-222222222222/".into(), family),
+            ]
+            .into(),
+            ..DavState::default()
+        },
+    )
+    .await;
+    let fake = Arc::new(fake);
+    let creds = Credentials::new("admin", PASSWORD);
+    let disc = discovery(&fake, creds.clone());
+
+    let col_url = "https://chronos.example.com/admin/11111111-1111-1111-1111-111111111111/";
+    let svc = service(
+        disc.connect(Candidate::typed(col_url).unwrap())
+            .await
+            .unwrap(),
+    );
+    assert_eq!(svc.home.as_str(), col_url);
+    assert_eq!(svc.principal.as_str(), "https://chronos.example.com/admin/");
+    assert!(svc.quirks.single_collection);
+
+    // Without trailing slash works too (slash redirect followed).
+    let no_slash = col_url.trim_end_matches('/');
+    let svc_no_slash = service(
+        disc.connect(Candidate::typed(no_slash).unwrap())
+            .await
+            .unwrap(),
+    );
+    assert_eq!(svc_no_slash.home.as_str(), col_url);
+    assert!(svc_no_slash.quirks.single_collection);
+
+    // `calendars()` uses Depth: 0 and returns only that single calendar.
+    fake.forget_requests("chronos.example.com").await;
+    let client = hyperbox_caldav::CalDav::new(fake.clone(), creds, svc.home, svc.quirks).unwrap();
+    let calendars = client.calendars().await.unwrap();
+    assert_eq!(calendars.len(), 1);
+    assert_eq!(calendars[0].name, "Personal");
+    assert_eq!(
+        calendars[0].href,
+        "/admin/11111111-1111-1111-1111-111111111111/"
+    );
+    assert_eq!(
+        fake.header("chronos.example.com", "depth").await,
+        [Some("0".to_owned())]
+    );
+
+    // Changes and writes work cleanly against the single collection.
+    let mut run = client
+        .changes(&calendars[0], None, &HashMap::new())
+        .await
+        .unwrap();
+    let page = run.next().await.unwrap().unwrap();
+    assert_eq!(page.objects.len(), 1);
+    assert!(page.objects[0].ics.contains("SUMMARY:Standup"));
+
+    let written = client
+        .put(
+            &calendars[0],
+            Put::Create { uid: "new-1" },
+            &event("new-1", "Retro"),
+        )
+        .await
+        .unwrap();
+    assert!(matches!(written, hyperbox_caldav::Written::Stored(_)));
 }

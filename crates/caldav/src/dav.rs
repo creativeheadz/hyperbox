@@ -171,8 +171,10 @@ impl Dav {
     }
 
     pub(crate) fn new(net: Arc<dyn Net>, credentials: Credentials) -> Result<Self> {
+        // HTTPS-or-loopback is checked in `send_with` before any request leaves the process, so
+        // local loopback Radicale instances work over plain HTTP while remote hosts stay HTTPS.
         let http = Http::builder()
-            .https_only(!net.plain_http())
+            .https_only(false)
             .build(Arc::new(Limiter::new(BUDGET)), ErrorStatusHook(error::busy))
             .map_err(error::from_transport)?;
         Ok(Self {
@@ -296,6 +298,9 @@ impl Dav {
         ask: Ask,
         secret: Option<&Secret<'_>>,
     ) -> Result<Answer> {
+        if !self.net.plain_http() && url.scheme() != "https" && !crate::is_loopback_http(url) {
+            return Err(error::plain_http());
+        }
         self.http.limiter().take(1, ask.lane).await;
         let mut req = self
             .http

@@ -114,6 +114,7 @@ pub fn reply_from(account: &Account, original: &MessageMeta) -> String {
 pub fn own_addresses(accounts: &[Account]) -> Vec<String> {
     accounts
         .iter()
+        .filter(|a| a.has_mail())
         .flat_map(|a| addresses(a).into_iter().map(|a| a.email))
         .collect()
 }

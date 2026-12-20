@@ -89,6 +89,7 @@ async fn load(s: &'static Service, book: &mut Book) -> Result<Contacts> {
     let own: Vec<String> = s
         .accounts()
         .into_iter()
+        .filter(|a| a.has_mail())
         .flat_map(|a| {
             let identities = a.identities.into_iter().map(|i| i.address.email);
             std::iter::once(a.address).chain(identities)

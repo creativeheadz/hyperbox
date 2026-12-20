@@ -35,7 +35,10 @@ use hyperbox_core::contract::model::{
     ServiceConfig, SubmitBackend,
 };
 use hyperbox_core::contract::session::Session;
-use hyperbox_core::contract::source::{MailSource, MailSubmission, PasswordSource, TokenSource};
+use hyperbox_core::contract::source::{
+    Action, Applied, Changes, DeltaKind, MailCapabilities, MailSource, MailSubmission,
+    PasswordSource, PushKind, RemoteFolder, SentCopy, SyncCursor, TokenSource,
+};
 use hyperbox_core::contract::{BoxFuture, Error, Result};
 use hyperbox_gmail::{DEFAULT_BASE_URL, GmailSource, SendAs};
 use hyperbox_graph::{ConsentPage, Graph, GraphMail, MailboxLimit};
@@ -267,6 +270,10 @@ impl Backends {
                     consent,
                 });
                 (mail, submission)
+            }
+            Mail::None => {
+                let none = Arc::new(NoMail);
+                (none.clone(), none)
             }
         };
         Ok(Session {
@@ -582,9 +589,10 @@ pub fn moves_to_graph(account: &Account) -> bool {
 fn graph_resource(account: &Account) -> &'static Resource {
     match account.mail.backend {
         MailBackend::Graph => &MICROSOFT_GRAPH_MAIL,
-        MailBackend::Imap(_) | MailBackend::GmailRest | MailBackend::Jmap { .. } => {
-            &MICROSOFT_GRAPH
-        }
+        MailBackend::Imap(_)
+        | MailBackend::GmailRest
+        | MailBackend::Jmap { .. }
+        | MailBackend::None => &MICROSOFT_GRAPH,
     }
 }
 
@@ -620,6 +628,8 @@ enum Mail {
     /// JMAP reads and sends with the Account's password, the session at `session`; the
     /// server keeps the Sent copy.
     Jmap { session: String, window: SyncWindow },
+    /// Standalone calendar account with no mail or submission service.
+    None,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -662,6 +672,17 @@ enum CalDavSecret {
 
 impl Plan {
     fn of(account: &Account) -> Result<Self> {
+        if matches!(
+            (&account.mail.backend, &account.submit.backend),
+            (MailBackend::None, SubmitBackend::None)
+        ) {
+            let calendar = Self::calendar(account)
+                .ok_or_else(|| Error::Invalid("A calendar account needs a calendar.".into()))?;
+            return Ok(Self {
+                mail: Mail::None,
+                calendar: Some(calendar),
+            });
+        }
         let sign_in = SignIn::of(account.profile, &account.mail.credential)?;
         if SignIn::of(account.profile, &account.submit.credential)? != sign_in {
             return Err(Error::Invalid(
@@ -741,9 +762,10 @@ impl Plan {
                 && account.profile.issuer() == Some(Issuer::Microsoft))
             .then_some(Calendar::Graph),
             CalendarBackend::CalDav { home_set } => {
-                let home = Url::parse(home_set)
-                    .ok()
-                    .filter(|home| home.scheme() == "https" && home.host().is_some())?;
+                let home = Url::parse(home_set).ok().filter(|home| {
+                    (home.scheme() == "https" && home.host().is_some())
+                        || hyperbox_caldav::is_loopback_http(home)
+                })?;
                 let secret = match (&calendar.credential, &account.mail.credential) {
                     (CredentialRef::CalendarPassword, _) => {
                         CalDavSecret::Keyring(SecretKind::CalendarPassword)
@@ -765,12 +787,20 @@ impl Plan {
                     }
                     _ => return None,
                 };
-                let user = match &account.mail.backend {
+                let custom_user = calendar
+                    .discovered
+                    .get("user")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|u| !u.is_empty())
+                    .map(str::to_owned);
+                let user = custom_user.unwrap_or_else(|| match &account.mail.backend {
                     MailBackend::Imap(endpoint) => endpoint.user.clone(),
-                    MailBackend::GmailRest | MailBackend::Graph | MailBackend::Jmap { .. } => {
-                        account.address.clone()
-                    }
-                };
+                    MailBackend::GmailRest
+                    | MailBackend::Graph
+                    | MailBackend::Jmap { .. }
+                    | MailBackend::None => account.address.clone(),
+                });
                 Some(Calendar::CalDav {
                     quirks: Quirks::from_discovered(&calendar.discovered, &home),
                     home,
@@ -841,6 +871,90 @@ impl KeyringPassword {
 impl PasswordSource for KeyringPassword {
     fn password(&self) -> BoxFuture<'_, Result<String>> {
         Box::pin(self.load())
+    }
+}
+
+/// No-op mail backend for standalone calendar accounts (`MailBackend::None`).
+struct NoMail;
+
+impl MailSource for NoMail {
+    fn connect(&self) -> BoxFuture<'_, Result<MailCapabilities>> {
+        Box::pin(async {
+            Ok(MailCapabilities {
+                moves: false,
+                object_ids: false,
+                delta: DeltaKind::Modseq,
+                push: PushKind::None,
+                server_search: false,
+                draft_mirror: false,
+                body_on_demand: false,
+            })
+        })
+    }
+
+    fn folders(&self) -> BoxFuture<'_, Result<Vec<RemoteFolder>>> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
+
+    fn sync<'a>(
+        &'a self,
+        _since: Option<&'a SyncCursor>,
+        _limit: usize,
+    ) -> BoxFuture<'a, Result<Changes>> {
+        Box::pin(async {
+            Ok(Changes {
+                changes: Vec::new(),
+                cursor: SyncCursor("none".into()),
+                more: false,
+            })
+        })
+    }
+
+    fn apply<'a>(&'a self, _action: &'a Action) -> BoxFuture<'a, Result<Applied>> {
+        Box::pin(async {
+            Err(Error::Invalid(
+                "This calendar account has no mail service.".into(),
+            ))
+        })
+    }
+
+    fn append<'a>(
+        &'a self,
+        _folder: &'a str,
+        _raw: &'a [u8],
+        _flags: hyperbox_core::contract::model::Flags,
+    ) -> BoxFuture<'a, Result<()>> {
+        Box::pin(async {
+            Err(Error::Invalid(
+                "This calendar account has no mail service.".into(),
+            ))
+        })
+    }
+
+    fn attachment<'a>(
+        &'a self,
+        _remote_id: &'a str,
+        _part: &'a str,
+    ) -> BoxFuture<'a, Result<Vec<u8>>> {
+        Box::pin(async {
+            Err(Error::Invalid(
+                "This calendar account has no mail service.".into(),
+            ))
+        })
+    }
+}
+
+impl MailSubmission for NoMail {
+    fn send<'a>(
+        &'a self,
+        _raw: &'a [u8],
+        _thread: Option<&'a str>,
+    ) -> BoxFuture<'a, Result<SentCopy>> {
+        Box::pin(async {
+            Err(Error::Invalid(
+                "This calendar account has no mail service.".into(),
+            ))
+        })
     }
 }
 

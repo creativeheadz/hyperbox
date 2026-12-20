@@ -1520,3 +1520,70 @@ fn a_jmap_record_that_does_not_fit_builds_nothing() {
         Err(Error::Invalid(_))
     ));
 }
+
+#[test]
+fn a_standalone_caldav_account_builds_with_custom_user() {
+    let account = Account {
+        id: AccountId(7),
+        address: "admin@chronos.example.com".into(),
+        name: "Radicale".into(),
+        tone: 3,
+        profile: ProfileId::Generic,
+        identities: Vec::new(),
+        mail: ServiceConfig::new(MailBackend::None, CredentialRef::CalendarPassword),
+        submit: ServiceConfig::new(SubmitBackend::None, CredentialRef::CalendarPassword),
+        calendar: Some(ServiceConfig {
+            backend: CalendarBackend::CalDav {
+                home_set: "https://chronos.example.com/admin/".into(),
+            },
+            credential: CredentialRef::CalendarPassword,
+            discovered: serde_json::json!({ "user": "admin" }),
+        }),
+        semantics: MailSemantics::folders(),
+        settings: serde_json::json!({}),
+    };
+    let plan = Plan::of(&account).expect("standalone CalDAV plan");
+    assert_eq!(plan.mail, Mail::None);
+    assert!(matches!(
+        plan.calendar,
+        Some(Calendar::CalDav { ref user, .. }) if user == "admin"
+    ));
+    let session = backends(MemorySecrets::new())
+        .build(&account)
+        .expect("standalone CalDAV session");
+    assert!(session.calendar.is_some());
+
+    // Localhost HTTP Radicale also builds cleanly.
+    let mut local = account.clone();
+    local.calendar.as_mut().unwrap().backend = CalendarBackend::CalDav {
+        home_set: "http://127.0.0.1:5232/admin/".into(),
+    };
+    assert!(backends(MemorySecrets::new()).build(&local).is_ok());
+
+    // Standalone account without a calendar is refused.
+    let mut missing = account;
+    missing.calendar = None;
+    assert!(invalid(&missing));
+}
+
+#[test]
+fn an_imap_account_prefers_discovered_caldav_user() {
+    let mut account = imap(
+        ProfileId::Generic,
+        "imap.example.com",
+        "smtp.example.com",
+        false,
+    );
+    account.calendar = Some(ServiceConfig {
+        backend: CalendarBackend::CalDav {
+            home_set: "https://chronos.example.com/admin/".into(),
+        },
+        credential: CredentialRef::CalendarPassword,
+        discovered: serde_json::json!({ "user": "radicale-admin" }),
+    });
+    let plan = Plan::of(&account).expect("IMAP + custom CalDAV plan");
+    assert!(matches!(
+        plan.calendar,
+        Some(Calendar::CalDav { ref user, .. }) if user == "radicale-admin"
+    ));
+}

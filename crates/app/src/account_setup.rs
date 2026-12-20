@@ -178,6 +178,19 @@ pub mod qobject {
             text: QString,
             url: QString,
         );
+        /// Adds or updates a custom CalDAV calendar (for example Radicale). `request` is
+        /// `{ account, name, url, user }`: `account < 0` creates a standalone calendar account;
+        /// `account >= 0` attaches or edits it on that account. Answers with `caldavCalendarSaved`.
+        #[qinvokable]
+        #[cxx_name = "saveCaldavCalendar"]
+        fn save_caldav_calendar(
+            self: Pin<&mut AccountSetup>,
+            request: &QString,
+            password: &QString,
+        );
+        #[qsignal]
+        #[cxx_name = "caldavCalendarSaved"]
+        fn caldav_calendar_saved(self: Pin<&mut AccountSetup>, json: QString);
     }
 
     impl cxx_qt::Initialize for AccountSetup {}
@@ -292,12 +305,24 @@ struct FoundCalendar {
 #[derive(Deserialize)]
 struct CalendarRequest {
     address: String,
-    /// The mail login name: CalDAV servers take the same one.
+    /// The mail login name (or a custom CalDAV login when `custom_user` is true).
     user: String,
+    #[serde(default)]
+    custom_user: bool,
     #[serde(default)]
     profile: Option<ProfileId>,
     #[serde(default)]
     url: Option<String>,
+}
+
+/// What `saveCaldavCalendar` gets from QML.
+#[derive(Deserialize)]
+struct CustomCaldavRequest {
+    account: f64,
+    #[serde(default)]
+    name: String,
+    url: String,
+    user: String,
 }
 
 impl cxx_qt::Initialize for qobject::AccountSetup {
@@ -727,6 +752,45 @@ impl qobject::AccountSetup {
         }
     }
 
+    fn save_caldav_calendar(self: Pin<&mut Self>, request: &QString, password: &QString) {
+        let request: CustomCaldavRequest = match serde_json::from_str(&request.to_string()) {
+            Ok(r) => r,
+            Err(_) => {
+                self.caldav_calendar_saved(QString::from(r#"{"ok":false,"kind":"invalid"}"#));
+                return;
+            }
+        };
+        let password = secret(password);
+        let qt = self.qt_thread();
+        let s = service();
+        s.spawn(async move {
+            let result = if request.account < 0.0 {
+                s.add_caldav_account(&request.name, &request.url, &request.user, password)
+                    .await
+            } else {
+                s.connect_custom_caldav(
+                    AccountId(request.account as i64),
+                    &request.url,
+                    &request.user,
+                    password,
+                )
+                .await
+            };
+            let json = match result {
+                Ok((account, calendars)) => json!({
+                    "ok": true,
+                    "id": account.id.0,
+                    "name": account.name,
+                    "calendars": calendars,
+                }),
+                Err(problem) => problem.json(),
+            };
+            let _ = qt.queue(move |setup| {
+                setup.caldav_calendar_saved(QString::from(json.to_string().as_str()))
+            });
+        });
+    }
+
     fn set_project(mut self: Pin<&mut Self>, project: String) {
         let project = QString::from(project.as_str());
         if self.google_project != project {
@@ -892,11 +956,15 @@ async fn find_calendar(net: Arc<dyn Net>, request: &CalendarRequest, password: &
         .iter()
         .map(|c| json!({ "name": c.name, "color": c.color }))
         .collect();
+    let mut discovered = caldav_discovered(&service.quirks);
+    if request.custom_user && !request.user.trim().is_empty() {
+        discovered["user"] = json!(request.user.trim());
+    }
     json!({
         "ok": true,
         "home_set": service.home.as_str(),
         "host": service.home.host_str(),
-        "discovered": caldav_discovered(&service.quirks),
+        "discovered": discovered,
         "calendars": calendars,
     })
 }
@@ -969,14 +1037,16 @@ fn swatches(colors: &[Option<String>], theme: &str) -> Vec<Option<String>> {
 /// The CalDAV calendar's `discovered` facts: the server's quirks, under the field names of
 /// `hyperbox_caldav::Quirks`, for the backend to read back (docs/adr/0016 D2).
 pub fn caldav_discovered(quirks: &Quirks) -> Value {
-    json!({
-        "quirks": {
-            "one_get_at_a_time": quirks.one_get_at_a_time,
-            "auth_error_for_missing": quirks.auth_error_for_missing,
-            "multiget_omits_missing": quirks.multiget_omits_missing,
-            "may_miss_deletions": quirks.may_miss_deletions,
-        }
-    })
+    let mut q = json!({
+        "one_get_at_a_time": quirks.one_get_at_a_time,
+        "auth_error_for_missing": quirks.auth_error_for_missing,
+        "multiget_omits_missing": quirks.multiget_omits_missing,
+        "may_miss_deletions": quirks.may_miss_deletions,
+    });
+    if quirks.single_collection {
+        q["single_collection"] = json!(true);
+    }
+    json!({ "quirks": q })
 }
 
 /// The `found` answer for what discovery found. Without settings, suggest conventional
@@ -1475,6 +1545,7 @@ mod tests {
             let request = CalendarRequest {
                 address: address.into(),
                 user: address.into(),
+                custom_user: false,
                 profile: Some(profile),
                 url: url.map(str::to_owned),
             };
@@ -1587,6 +1658,7 @@ mod tests {
             let request = CalendarRequest {
                 address: "lina@north.example".into(),
                 user: "lina@north.example".into(),
+                custom_user: false,
                 profile: Some(ProfileId::Generic),
                 url: None,
             };
@@ -1600,6 +1672,7 @@ mod tests {
             let request = CalendarRequest {
                 address: "lina@aol.com".into(),
                 user: "lina@aol.com".into(),
+                custom_user: false,
                 profile: Some(ProfileId::Generic),
                 url: None,
             };

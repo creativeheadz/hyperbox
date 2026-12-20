@@ -345,6 +345,9 @@ pub(super) fn read_days(
 /// empty when the app does not know it. Microsoft covers Outlook.com and Microsoft 365.
 fn provider(account: &hyperbox_core::contract::model::Account) -> &'static str {
     use hyperbox_core::contract::model::ProfileId;
+    if !account.has_mail() {
+        return "CalDAV";
+    }
     match account.profile {
         ProfileId::Google => "Google",
         ProfileId::Microsoft => "Microsoft",

@@ -178,6 +178,9 @@ pub trait Store: Send {
     fn accounts(&self) -> Result<Vec<Account>>;
     /// Removes the Account and all its mail.
     fn remove_account(&mut self, id: AccountId) -> Result<()>;
+    /// Removes all local calendars, events, sync cursors, and checkpoints for an Account
+    /// without removing the Account itself.
+    fn clear_account_calendars(&mut self, id: AccountId) -> Result<()>;
     /// Saves the Account's `name`, `tone` and `settings` (contract v9), and its services and
     /// semantics (contract v13). Its provider and address stay. `Error::NotFound` when the
     /// Account is gone; `Error::Invalid` for an OAuth credential on a profile without an issuer.

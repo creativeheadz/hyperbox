@@ -108,6 +108,7 @@ fn main() {
                     "qml/OutboxListModel.qml",
                     "qml/OutboxReader.qml",
                     "qml/AddAccount.qml",
+                    "qml/CaldavDialog.qml",
                     "qml/ImportList.qml",
                     "qml/HtmlBody.qml",
                     "qml/MailPage.qml",

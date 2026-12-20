@@ -118,7 +118,8 @@ impl qobject::Migrate {
                 }
                 _ => (Vec::new(), None),
             };
-            let json = accounts::apps_json(&found, home.as_deref(), &s.accounts());
+            let mail_accounts: Vec<_> = s.accounts().into_iter().filter(|a| a.has_mail()).collect();
+            let json = accounts::apps_json(&found, home.as_deref(), &mail_accounts);
             let _ = qt.queue(move |migrate| {
                 if migrate.scans == scan {
                     migrate.scanned(QString::from(json.to_string().as_str()));
@@ -140,7 +141,7 @@ impl qobject::Migrate {
             return QString::default();
         };
         let address = address.to_string();
-        let accounts = s.accounts();
+        let accounts: Vec<_> = s.accounts().into_iter().filter(|a| a.has_mail()).collect();
         let Some(account) = accounts
             .iter()
             .find(|a| a.address.trim().eq_ignore_ascii_case(address.trim()))

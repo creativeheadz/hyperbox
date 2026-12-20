@@ -155,6 +155,9 @@ impl Store for FailingStore {
         }
         self.inner.remove_account(id)
     }
+    fn clear_account_calendars(&mut self, id: AccountId) -> Result<()> {
+        self.inner.clear_account_calendars(id)
+    }
     fn update_accounts(&mut self, a: &[Account]) -> Result<()> {
         self.inner.update_accounts(a)
     }

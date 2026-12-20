@@ -78,10 +78,19 @@ impl CalDav {
     pub async fn put(&self, calendar: &Calendar, put: Put<'_>, ics: &str) -> Result<Written> {
         let collection = dav::same_origin(&self.home, &calendar.href)?;
         let (url, condition) = match put {
-            Put::Create { uid } => (
-                dav::same_origin(&collection, &object_name(uid)?)?,
-                Condition::Absent,
-            ),
+            Put::Create { uid } => {
+                let dir = if collection.path().ends_with('/') {
+                    collection.clone()
+                } else {
+                    let mut u = collection.clone();
+                    u.set_path(&format!("{}/", collection.path()));
+                    u
+                };
+                (
+                    dav::same_origin(&dir, &object_name(uid)?)?,
+                    Condition::Absent,
+                )
+            }
             Put::Replace { href, etag } => {
                 let url = dav::same_origin(&collection, href.as_str())?;
                 if weak(etag) {

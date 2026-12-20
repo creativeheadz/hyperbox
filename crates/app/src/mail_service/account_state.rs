@@ -15,12 +15,25 @@ use serde_json::{Value, json};
 use crate::compose::sender;
 use crate::service::{Service, SyncWindow};
 
-/// The Accounts for the account dots and Settings, as JSON (see `accountsJson`).
+/// The mail Accounts for the account dots and Settings, as JSON (see `accountsJson`).
 pub(super) fn accounts_text(s: &Service) -> String {
     let avatar_dir = s.avatar_dir();
     let list: Vec<_> = s
         .accounts()
         .iter()
+        .filter(|a| a.has_mail())
+        .map(|a| account_info_in(a, Some(&avatar_dir)))
+        .collect();
+    serde_json::to_string(&list).unwrap_or_default()
+}
+
+/// The standalone CalDAV calendar Accounts (`MailBackend::None`), as JSON.
+pub(super) fn calendar_accounts_text(s: &Service) -> String {
+    let avatar_dir = s.avatar_dir();
+    let list: Vec<_> = s
+        .accounts()
+        .iter()
+        .filter(|a| !a.has_mail())
         .map(|a| account_info_in(a, Some(&avatar_dir)))
         .collect();
     serde_json::to_string(&list).unwrap_or_default()
@@ -67,7 +80,15 @@ fn account_info_in(a: &Account, avatar_dir: Option<&std::path::Path>) -> Value {
             .map(|s| (s.imap.host.clone(), s.smtp.host.clone()))
             .unwrap_or_default(),
     };
-    let ports = servers.map_or((0, 0), |s| (s.imap.port, s.smtp.port));
+    let ports = servers
+        .as_ref()
+        .map_or((0, 0), |s| (s.imap.port, s.smtp.port));
+    let mail_user = servers
+        .as_ref()
+        .map(|s| s.user.clone())
+        .unwrap_or_else(|| a.address.clone());
+    let (caldav_url, caldav_host, caldav_user) =
+        crate::service::caldav::caldav_info(a).unwrap_or_default();
     let server = if let Some(host) = &jmap {
         format!("{host} · JMAP")
     } else if sign_in == "password" && !hosts.0.is_empty() {
@@ -102,7 +123,12 @@ fn account_info_in(a: &Account, avatar_dir: Option<&std::path::Path>) -> Value {
         "sendHost": hosts.1,
         "mailPort": ports.0,
         "sendPort": ports.1,
+        "mailUser": mail_user,
         "calendar": a.calendar.is_some(),
+        "calendarOnly": !a.has_mail(),
+        "caldavUrl": caldav_url,
+        "caldavHost": caldav_host,
+        "caldavUser": caldav_user,
         "help": { "settings": help.settings, "plans": help.plans },
         "syncWindow": SyncWindow::of(a).text(),
         "unified": crate::mailbox::in_unified(a),
@@ -204,7 +230,9 @@ pub(super) fn state_texts(s: &Service, since: &mut Since, now: i64) -> (&'static
             SyncPhase::Changes => "changes",
         }));
         list.push(item);
-        states.push(state);
+        if account.has_mail() {
+            states.push(state);
+        }
     }
     (status_text(&states), Value::Array(list).to_string())
 }

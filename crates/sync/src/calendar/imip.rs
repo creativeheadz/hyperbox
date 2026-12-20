@@ -106,9 +106,23 @@ fn method_name(method: Method) -> &'static str {
 
 /// Queues the mails of the change `request` in the account's Outbox, once (see the module).
 pub(crate) async fn queue(worker: &Worker, request: &str, targets: &[Target]) -> Result<()> {
+    let account = worker.account;
+    let has_mail = worker
+        .db
+        .call(move |db| {
+            Ok(db
+                .store
+                .accounts()?
+                .into_iter()
+                .find(|a| a.id == account)
+                .is_some_and(|a| a.has_mail()))
+        })
+        .await?;
+    if !has_mail {
+        return Ok(());
+    }
     let address = super::address(worker).await?;
     let now = worker.clock.now_ms();
-    let account = worker.account;
     let news = outbox(account, &address, mails(targets, &address, now), now);
     if news.is_empty() {
         return Ok(());

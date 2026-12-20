@@ -119,7 +119,7 @@ pub fn unified_query(mailbox: &Mailbox, accounts: &[Account]) -> Query {
 /// new-mail notifications (Settings › the account › "Show in Unified Inbox"). On unless the
 /// person turned it off.
 pub fn in_unified(account: &Account) -> bool {
-    account.settings[UNIFIED] != Value::Bool(false)
+    account.has_mail() && account.settings[UNIFIED] != Value::Bool(false)
 }
 
 /// The Account's settings with its [`in_unified`] choice.

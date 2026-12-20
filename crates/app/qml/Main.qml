@@ -967,8 +967,12 @@ Window {
                 function onMoreRequested(anchor) { shell.item?.openGlobalMore(anchor, calendar.item) }
                 function onSidebarExpansionRequested(expanded) { if (shell.item) shell.item.sidebarExpanded = expanded }
                 function onAccountScopeRequested(account) {
+                    if (account < 0) {
+                        shell.item?.chooseAccount(-1)
+                        return
+                    }
                     const index = shell.item?.nav.accounts.findIndex(a => a.id === account) ?? -1
-                    shell.item?.chooseAccount(account < 0 ? -1 : index)
+                    if (index >= 0) shell.item?.chooseAccount(index)
                 }
             }
         }

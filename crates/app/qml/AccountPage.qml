@@ -60,11 +60,14 @@ SettingsPage {
     // The card that shows: the Bridge card or the others.
     readonly property Item card: fix === "bridgeCert" ? bridgeCard : fixCard
 
-    readonly property bool google: account.signIn === "google"
-    readonly property bool microsoft: account.signIn === "microsoft"
-    readonly property bool proton: account.provider === "proton"
-    readonly property bool imap: !google && !microsoft && !proton
-    readonly property string providerName: account.providerName || (({
+    readonly property bool calendarOnly: account.calendarOnly === true
+    property int mailAccountCount: accounts.length
+    readonly property bool google: !calendarOnly && account.signIn === "google"
+    readonly property bool microsoft: !calendarOnly && account.signIn === "microsoft"
+    readonly property bool proton: !calendarOnly && account.provider === "proton"
+    readonly property bool imap: !calendarOnly && !google && !microsoft && !proton
+    readonly property string providerName: calendarOnly ? qsTr("CalDAV")
+        : account.providerName || (({
         google: qsTr("Google"), microsoft: qsTr("Microsoft"), fastmail: qsTr("Fastmail"),
         icloud: qsTr("iCloud"), yahoo: qsTr("Yahoo"), proton: qsTr("Proton Mail Bridge")
     })[account.provider] ?? qsTr("IMAP"))
@@ -152,6 +155,8 @@ SettingsPage {
     // Gmail's list is read.
     property bool importing: false
     signal signInAgain()
+    signal connectCaldavRequested()
+    signal disconnectCalendarRequested()
     signal removeClicked()
     signal openNotifications()
     // The card's actions: a page of the provider; Cancel while the browser waits; a new app
@@ -347,7 +352,7 @@ SettingsPage {
                 }
             }
             SettingRow {
-                visible: root.accounts.length > 1
+                visible: !root.calendarOnly && root.mailAccountCount > 1
                 title: qsTr("Show in Unified Inbox")
                 description: qsTr("When this is off, the account’s mail is not in the all-account mailboxes, their counts or new-mail notifications.")
                 Switch {
@@ -364,7 +369,7 @@ SettingsPage {
                 id: archiveRow
                 readonly property var facts: root.archiveFacts
                 readonly property bool off: !!facts && (facts.gone || (facts.chosen === null && facts.automatic === ""))
-                visible: root.account.archivePicker === true
+                visible: !root.calendarOnly && root.account.archivePicker === true
                 title: qsTr("Archive folder")
                 status: off ? "warning" : ""
                 description: facts?.gone ? qsTr("%1 is not on the server, so Archive is off. Choose another folder.").arg(facts.chosen.name)
@@ -389,6 +394,29 @@ SettingsPage {
     SettingGroup {
         title: qsTr("Sign-in")
         SettingCard {
+            SettingRow {
+                visible: root.calendarOnly
+                title: qsTr("Server")
+                description: (root.account.caldavHost || root.account.address)
+                    + (root.account.caldavUser ? " · " + root.account.caldavUser : "")
+                Button {
+                    objectName: "editCaldavAccount"
+                    text: qsTr("Edit connection…")
+                    onClicked: root.connectCaldavRequested()
+                }
+            }
+            SettingRow {
+                visible: root.calendarOnly
+                title: qsTr("Calendars")
+                description: root.calendars === 1 ? qsTr("1 calendar") : qsTr("%1 calendars").arg(root.calendars)
+            }
+            SettingRow {
+                visible: root.calendarOnly
+                title: qsTr("Password")
+                status: root.signInExpired ? "danger" : ""
+                description: root.signInExpired ? qsTr("The server did not accept the saved password.")
+                    : qsTr("Hyperbox keeps it in your system keyring.")
+            }
             // IMAP. "Edit" (a new connection test) and "Change password" come with their flows;
             // until then the rows say where the account connects and where its password is.
             SettingRow {
@@ -678,9 +706,46 @@ SettingsPage {
         }
     }
 
+    SettingGroup {
+        visible: !root.calendarOnly && !root.google && !root.microsoft
+        title: qsTr("Calendar")
+        SettingCard {
+            SettingRow {
+                title: qsTr("CalDAV calendar")
+                description: root.account.calendar && (root.account.caldavHost ?? "") !== ""
+                    ? (root.account.caldavUser ? root.account.caldavHost + " · " + root.account.caldavUser : root.account.caldavHost)
+                    : root.account.calendar
+                    ? (root.calendars === 1 ? qsTr("1 calendar") : qsTr("%1 calendars").arg(root.calendars))
+                    : qsTr("Connect Radicale, Nextcloud or another CalDAV calendar server.")
+                Button {
+                    objectName: "connectAccountCaldav"
+                    visible: !root.account.calendar
+                    text: qsTr("Connect…")
+                    onClicked: root.connectCaldavRequested()
+                }
+                RowLayout {
+                    visible: !!root.account.calendar && (root.account.caldavHost ?? "") !== ""
+                    spacing: 8
+                    Button {
+                        objectName: "editAccountCaldav"
+                        text: qsTr("Edit…")
+                        onClicked: root.connectCaldavRequested()
+                    }
+                    Button {
+                        objectName: "disconnectAccountCaldav"
+                        variant: "danger"
+                        text: qsTr("Disconnect")
+                        onClicked: root.disconnectCalendarRequested()
+                    }
+                }
+            }
+        }
+    }
+
     // The account's own choice lives in Settings › Notifications.
     AccountSending {
         id: sending
+        visible: !root.calendarOnly
         account: root.account
         providerName: root.providerName
         importing: root.importing
@@ -694,6 +759,7 @@ SettingsPage {
     }
 
     SettingGroup {
+        visible: !root.calendarOnly
         title: qsTr("Notifications")
         SettingCard {
             SettingRow {
@@ -711,7 +777,7 @@ SettingsPage {
         SettingCard {
             SettingRow {
                 title: qsTr("Remove from this computer")
-                description: qsTr("The mail stays on the server.")
+                description: root.calendarOnly ? qsTr("The events stay on the server.") : qsTr("The mail stays on the server.")
                 Button {
                     id: remove
                     variant: "danger"

@@ -216,7 +216,7 @@ impl qobject::ThreadListModel {
     pub(super) fn retry_folder(mut self: Pin<&mut Self>, account: f64) {
         let requested = (account >= 0.0).then_some(AccountId(account as i64));
         let s = service();
-        for a in s.accounts() {
+        for a in s.accounts().into_iter().filter(|a| a.has_mail()) {
             if requested.is_some_and(|id| a.id != id)
                 || self.view.scope.is_some_and(|id| a.id != id)
             {

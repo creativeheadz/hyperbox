@@ -99,8 +99,10 @@ Item {
     readonly property var icons: settingsSections.icons
     readonly property var summaries: settingsSections.summaries
     readonly property var accounts: JSON.parse(MailService.accountsJson)
+    readonly property var calendarAccounts: JSON.parse(MailService.calendarAccountsJson || "[]")
+    readonly property var allAccounts: accounts.concat(calendarAccounts)
     readonly property var states: JSON.parse(MailService.accountStatesJson)
-    readonly property var account: accounts.find(a => a.id === accountId) ?? null
+    readonly property var account: allAccounts.find(a => a.id === accountId) ?? null
     // Every account has the same sync window; the first one's shows.
     readonly property string syncWindow: accounts.length > 0 ? accounts[0].syncWindow : "14"
     // The window chosen in this run: the running syncs keep the old one until a restart.
@@ -123,6 +125,7 @@ Item {
     property string fixing
     // Something here wants the keyboard: Esc and the mail's keys stay here.
     readonly property bool busy: adding || removeDialog.visible || agentPage.removeDialog.visible
+        || settingsCaldavDialog.open
         || stack.currentItem === bookingPage && bookingPage.busy
 
     // For the tests.
@@ -329,6 +332,12 @@ Item {
 
     function askRemove(account) {
         removing = account
+        if (account.calendarOnly) {
+            removeDialog.unsent = 0
+            removeDialog.busy = false
+            removeDialog.open()
+            return
+        }
         MailService.countUnsent(account.id)
     }
     function showToast(message, error) {
@@ -360,7 +369,10 @@ Item {
             if (account === root.accountId) accountPage.archiveFacts = JSON.parse(json)
         }
         function onAccountUpdated(account, error) {
-            if (account === root.accountId) root.requestArchive(false)
+            if (account === root.accountId) {
+                root.requestArchive(false)
+                MailService.requestServices(account)
+            }
             if (account === root.importingFor) {
                 root.importingFor = -1
                 if (error === "") {
@@ -1092,6 +1104,36 @@ Item {
             }
         }
         SettingGroup {
+            title: qsTr("CalDAV calendars")
+            subtitle: qsTr("Connect Radicale, Nextcloud or another CalDAV calendar server.")
+            SettingCard {
+                Repeater {
+                    model: root.calendarAccounts
+                    delegate: SettingRow {
+                        id: caldavRow
+                        required property var modelData
+                        objectName: "caldavAccountRow"
+                        title: modelData.name
+                        description: modelData.caldavHost
+                            ? (modelData.caldavUser ? modelData.caldavHost + " · " + modelData.caldavUser : modelData.caldavHost)
+                            : modelData.address
+                        clickable: true
+                        onClicked: root.openAccount(modelData.id)
+                        leading: AccountAvatar {
+                            name: caldavRow.modelData.name
+                            tone: caldavRow.modelData.tone
+                            photoSource: caldavRow.modelData.avatar ?? ""
+                        }
+                    }
+                }
+                SettingAddRow {
+                    objectName: "addCaldavCalendar"
+                    text: qsTr("Add CalDAV calendar")
+                    onClicked: settingsCaldavDialog.openNew()
+                }
+            }
+        }
+        SettingGroup {
             title: qsTr("Sync")
             subtitle: qsTr("Older mail loads when you scroll to the end of a list.")
             SettingCard {
@@ -1132,7 +1174,8 @@ Item {
         visible: false
         radius: root.island ? Theme.radiusMd : 0
         account: root.account ?? { id: -1, tone: 1, name: "", address: "", provider: "", signIn: "", server: "" }
-        accounts: root.accounts
+        accounts: root.allAccounts
+        mailAccountCount: root.accounts.length
         gravatar: root.privacy.gravatar
         notifyText: {
             if (root.account?.unified === false) return qsTr("Off · the account is not in Unified Inbox")
@@ -1179,6 +1222,8 @@ Item {
         signInWaiting: root.signInWaiting && root.signingIn === root.accountId
         signInUrl: root.signInUrl
         onSignInAgain: root.reconnect()
+        onConnectCaldavRequested: settingsCaldavDialog.openForAccount(root.account)
+        onDisconnectCalendarRequested: MailService.disconnectCalendar(root.account.id)
         onOpenUrl: url => root.openUrl(url)
         onCancelSignIn: root.cancelSignIn()
         onChangePassword: password => {
@@ -1775,6 +1820,18 @@ Item {
     Toast {
         id: toast
     }
+    CaldavDialog {
+        id: settingsCaldavDialog
+        onConnected: (id, name, cals) => {
+            if (root.accountId === id) MailService.requestServices(id)
+            root.showToast(
+                cals.length === 1
+                    ? qsTr("Connected 1 calendar from %1").arg(name)
+                    : qsTr("Connected %1 calendars from %2").arg(cals.length).arg(name),
+                false
+            )
+        }
+    }
 
     // Says what is lost; Cancel has the focus, Ctrl Enter removes. "Open Outbox" closes the dialog
     // with no change.
@@ -1785,7 +1842,9 @@ Item {
         property int localDrafts: 0
         readonly property string name: root.removing ? root.removing.name : ""
         title: qsTr("Remove %1?").arg(name)
-        body: qsTr("Hyperbox deletes %1’s mail from this computer and its sign-in details from the keyring. Mail on the server stays.").arg(name)
+        body: root.removing?.calendarOnly
+            ? qsTr("Hyperbox removes %1’s calendars from this computer and its password from the keyring. Events on the server stay.").arg(name)
+            : qsTr("Hyperbox deletes %1’s mail from this computer and its sign-in details from the keyring. Mail on the server stays.").arg(name)
         details: [
             ...(unsent === 1 ? [qsTr("1 unsent message in the Outbox will be deleted.")]
                 : unsent > 1 ? [qsTr("%1 unsent messages in the Outbox will be deleted.").arg(unsent)] : []),

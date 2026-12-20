@@ -218,7 +218,7 @@ impl cxx_qt::Initialize for qobject::Mailboxes {
 
 /// The sidebar JSON; empty when the read failed (the sidebar keeps the last one).
 async fn load(s: &'static Service, marks: Marks) -> String {
-    let accounts = s.accounts();
+    let accounts: Vec<_> = s.accounts().into_iter().filter(|a| a.has_mail()).collect();
     let mut value = match async {
         let local = s.engine.editor_counts().await?.into_iter().collect();
         let copies: Vec<_> = s

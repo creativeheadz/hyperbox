@@ -78,6 +78,7 @@ Rectangle {
     signal scopeRequested(string key)
     // The selected off row was clicked again: its Connect.
     signal connectRequested(string key)
+    signal addCaldavRequested()
     signal calendarToggled(string key)
     signal showOnlyRequested(string key)
     // The person's color for a calendar: "server", "account" or a hue index (CalendarColorMenu).
@@ -330,13 +331,31 @@ Rectangle {
                 onMonthStepped: step => side.moveMonth(step)
                 onDateClicked: value => { side.keyboardDate = value; side.dateRequested(value) }
             }
-            // No heading over an empty list (no account here can have a calendar).
-            Label {
-                objectName: "calendarListLabel"
-                visible: side.panelAccount !== null || side.accounts.length > 0 || side.offAccounts.length > 0
-                Layout.topMargin: 12; Layout.leftMargin: 9; Layout.bottomMargin: 2
-                text: qsTr("Calendars")
-                style: Theme.text.labelSm; color: Theme.fgSubtle
+            // Show the Calendars heading when accounts exist; CalendarSetup offers CalDAV when empty.
+            RowLayout {
+                visible: side.accounts.length > 0 || side.offAccounts.length > 0
+                Layout.fillWidth: true
+                Layout.topMargin: 12
+                Layout.leftMargin: 9
+                Layout.rightMargin: 2
+                Layout.bottomMargin: 2
+                spacing: 4
+                Label {
+                    id: calendarListLabel
+                    objectName: "calendarListLabel"
+                    Layout.fillWidth: true
+                    text: qsTr("Calendars")
+                    style: Theme.text.labelSm
+                    color: Theme.fgSubtle
+                }
+                IconButton {
+                    objectName: "addCaldavSidebarButton"
+                    onNav: !side.island
+                    size: "sm"
+                    icon.name: "plus"
+                    text: qsTr("Add CalDAV calendar")
+                    onClicked: side.addCaldavRequested()
+                }
             }
             Flickable {
                 id: accountsScroll

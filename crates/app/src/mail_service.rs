@@ -23,6 +23,14 @@ pub mod qobject {
         // else empty; `syncWindow`: days as text, or `all`. It changes when an Account is added,
         // changed or removed.
         #[qproperty(QString, accounts_json, READ, NOTIFY, cxx_name = "accountsJson")]
+        // Standalone CalDAV calendar accounts (`MailBackend::None`), as JSON.
+        #[qproperty(
+            QString,
+            calendar_accounts_json,
+            READ,
+            NOTIFY,
+            cxx_name = "calendarAccountsJson"
+        )]
         // The demo's fixed "now" in ms for `Format.now`; 0 for real mail.
         #[qproperty(f64, now_ms, READ, CONSTANT, cxx_name = "nowMs")]
         // The list footer's status: "Synced just now", "Syncing…", "Offline", "Sync failed",
@@ -225,6 +233,12 @@ pub mod qobject {
         #[cxx_name = "accountRemoved"]
         fn account_removed(self: Pin<&mut MailService>, account: f64, error: QString);
 
+        /// Disconnects a CalDAV calendar from a mail Account and clears its local events and
+        /// calendar password. Answers with `accountUpdated`.
+        #[qinvokable]
+        #[cxx_name = "disconnectCalendar"]
+        fn disconnect_calendar(self: &MailService, account: f64);
+
         /// Saves the Account's name and color (1 … 12); a color in use swaps with that Account.
         /// Answers with `accountUpdated`.
         #[qinvokable]
@@ -356,12 +370,13 @@ use tokio::sync::broadcast::error::RecvError;
 use crate::commands;
 use crate::menu_actions;
 use crate::service::{Service, SyncWindow, service};
-use account_state::{Since, accounts_text, state_texts};
+use account_state::{Since, accounts_text, calendar_accounts_text, state_texts};
 
 pub struct MailServiceRust {
     menu_sequence: u64,
     menu_requests: HashMap<ThreadId, u64>,
     accounts_json: QString,
+    calendar_accounts_json: QString,
     now_ms: f64,
     status: QString,
     offline_json: QString,
@@ -377,6 +392,7 @@ impl Default for MailServiceRust {
             menu_sequence: 0,
             menu_requests: HashMap::new(),
             accounts_json: QString::from(accounts_text(s).as_str()),
+            calendar_accounts_json: QString::from(calendar_accounts_text(s).as_str()),
             now_ms: s.now.map_or(0.0, |t| t as f64 * 1000.0),
             status: QString::from(status),
             offline_json: QString::from("[]"),
@@ -424,6 +440,8 @@ impl cxx_qt::Initialize for qobject::MailService {
                     // A sent Message can have switched its Account to Graph (no event says so).
                     Some(
                         Event::Account { .. }
+                        | Event::CalendarState { .. }
+                        | Event::CalendarChanged { .. }
                         | Event::SyncActivityChanged { .. }
                         | Event::ServiceBlocked { .. }
                         | Event::Outbox {
@@ -437,7 +455,9 @@ impl cxx_qt::Initialize for qobject::MailService {
                             .states()
                             .iter()
                             .filter(|(_, state)| matches!(state, AccountState::Offline(_)))
-                            .filter_map(|(id, _)| s.account(*id).map(|a| a.address))
+                            .filter_map(|(id, _)| {
+                                s.account(*id).filter(|a| a.has_mail()).map(|a| a.address)
+                            })
                             .collect();
                         let offline = serde_json::to_string(&offline).unwrap_or_default();
                         // A sync that ended (the first one of an Account fetches thousands of
@@ -454,12 +474,17 @@ impl cxx_qt::Initialize for qobject::MailService {
                         }
                         let (text, states) = state_texts(s, &mut since, now_ms());
                         let accounts = membership_changed.then(|| accounts_text(s));
+                        let calendar_accounts =
+                            membership_changed.then(|| calendar_accounts_text(s));
                         qt.queue(move |mut service| {
                             service.as_mut().set_status(text);
                             service.as_mut().set_offline(offline);
                             service.as_mut().set_account_states(states);
                             if let Some(accounts) = accounts {
-                                service.set_accounts(accounts);
+                                service.as_mut().set_accounts(accounts);
+                            }
+                            if let Some(calendar_accounts) = calendar_accounts {
+                                service.set_calendar_accounts(calendar_accounts);
                             }
                         })
                     }
@@ -487,6 +512,14 @@ impl qobject::MailService {
         if self.accounts_json != json {
             self.as_mut().rust_mut().accounts_json = json;
             self.accounts_json_changed();
+        }
+    }
+
+    fn set_calendar_accounts(mut self: Pin<&mut Self>, json: String) {
+        let json = QString::from(json.as_str());
+        if self.calendar_accounts_json != json {
+            self.as_mut().rust_mut().calendar_accounts_json = json;
+            self.calendar_accounts_json_changed();
         }
     }
 
@@ -671,6 +704,23 @@ impl qobject::MailService {
                     })
                 }
             };
+        });
+    }
+
+    fn disconnect_calendar(&self, account: f64) {
+        let qt = self.qt_thread();
+        let s = service();
+        let id = AccountId(account as i64);
+        s.spawn(async move {
+            let text = s
+                .disconnect_caldav_calendar(id)
+                .await
+                .err()
+                .map(|e| e.to_string())
+                .unwrap_or_default();
+            let _ = qt.queue(move |service| {
+                service.account_updated(account, QString::from(text.as_str()))
+            });
         });
     }
 

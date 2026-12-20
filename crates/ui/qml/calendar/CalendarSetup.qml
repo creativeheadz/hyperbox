@@ -53,6 +53,7 @@ OnboardPage {
     // Back from the app password step of this account.
     signal backRequested(string key)
     signal addAccountRequested()
+    signal addCaldavRequested()
     // Back to Unified Calendar, from an account with no calendar.
     signal showAllRequested()
     // The person picks one account (a row that needs its own app password).
@@ -393,6 +394,17 @@ OnboardPage {
             icon.name: "plus"
             text: qsTr("Add another account")
             onClicked: setup.addAccountRequested()
+        }
+        Button {
+            objectName: "addCaldavSetupButton"
+            visible: !setup.shown.scoped && !["waiting", "connecting", "syncing", "done"].includes(setup.shown.phase)
+            Layout.alignment: Qt.AlignHCenter
+            Layout.topMargin: setup.shown.phase === "none" ? 24 : 8
+            variant: setup.shown.phase === "none" ? "primary" : "ghost"
+            size: "lg"
+            icon.name: "calendar"
+            text: qsTr("Add CalDAV calendar")
+            onClicked: setup.addCaldavRequested()
         }
         Button {
             objectName: "showAllCalendars"

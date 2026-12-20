@@ -55,6 +55,11 @@ pub struct Quirks {
     /// that is not a known provider may be one, so the caller runs a sync without a cursor
     /// now and then: that whole listing finds them.
     pub may_miss_deletions: bool,
+    /// `home` is itself a single `<c:calendar/>` collection URL typed directly by the person,
+    /// rather than a `calendar-home-set` parent directory: `calendars()` queries `home` at
+    /// `Depth::Zero` so only that collection is listed (without enumerating `.ics` children).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub single_collection: bool,
 }
 
 impl Quirks {
@@ -89,6 +94,7 @@ const CYRUS: Quirks = Quirks {
     auth_error_for_missing: false,
     multiget_omits_missing: true,
     may_miss_deletions: false,
+    single_collection: false,
 };
 
 const PROVIDERS: &[Provider] = &[
@@ -107,6 +113,7 @@ const PROVIDERS: &[Provider] = &[
             auth_error_for_missing: true,
             multiget_omits_missing: false,
             may_miss_deletions: false,
+            single_collection: false,
         },
     },
     Provider {
@@ -156,12 +163,15 @@ impl Candidate {
         Confirmed(self)
     }
 
-    /// A calendar address the person typed (or said yes to): an `https` URL with a host name.
-    /// Its redirects, principal and home stay on its host's site, as for an off-site candidate.
+    /// A calendar address the person typed (or said yes to): an `https` URL with a host name,
+    /// or a plain `http` URL on loopback (`localhost`, `127.0.0.1`, `[::1]`). Its redirects,
+    /// principal and home stay on its host's site, as for an off-site candidate.
     pub fn typed(url: &str) -> Option<Confirmed> {
         let url = Url::parse(url.trim()).ok()?;
         let host = url.host_str()?.to_ascii_lowercase();
-        if url.scheme() != "https" || !is_host_name(&host) {
+        let allowed =
+            (url.scheme() == "https" && is_host_name(&host)) || crate::is_loopback_http(&url);
+        if !allowed {
             return None;
         }
         Some(Confirmed(Self {
@@ -279,7 +289,7 @@ impl Discovery {
         let (context, answer) = match self
             .follow(
                 &candidate.url,
-                "<d:current-user-principal/>",
+                "<d:current-user-principal/><d:resourcetype/>",
                 candidate,
                 &mut challenged,
             )
@@ -288,6 +298,41 @@ impl Discovery {
             Reply::Answer(url, answer) => (url, answer),
             Reply::OffSite(next) => return Ok(Found::Unverified(next)),
         };
+        if candidate.from == Step::Typed
+            && let Some(cal_response) = dav::responses(&answer).find(|r| {
+                dav::prop(r, Ns::Dav, "resourcetype")
+                    .and_then(|rt| rt.child(Ns::CalDav, "calendar"))
+                    .is_some()
+            })
+        {
+            let mut home = match dav::href(cal_response) {
+                Some(href) => in_site(&context, href, &candidate.site)?,
+                None => context.clone(),
+            };
+            if !home.path().ends_with('/') {
+                home.set_path(&format!("{}/", home.path()));
+            }
+            let principal = match dav::responses(&answer)
+                .find_map(|r| dav::prop_href(r, Ns::Dav, "current-user-principal"))
+            {
+                Some(href) => in_site(&context, href, &candidate.site)?,
+                None => home.clone(),
+            };
+            let mut quirks = home.host_str().and_then(provider_of).map_or(
+                Quirks {
+                    may_miss_deletions: true,
+                    ..Quirks::default()
+                },
+                |p| p.quirks,
+            );
+            quirks.single_collection = true;
+            return Ok(Found::Service(Service {
+                home,
+                principal,
+                from: candidate.from,
+                quirks,
+            }));
+        }
         let principal = match dav::responses(&answer)
             .find_map(|r| dav::prop_href(r, Ns::Dav, "current-user-principal"))
         {
@@ -391,7 +436,10 @@ impl Discovery {
                     .get(LOCATION)
                     .and_then(|l| l.to_str().ok())
                     .and_then(|l| url.join(l).ok())
-                    .filter(|n| n.scheme() == "https")
+                    .filter(|n| {
+                        n.scheme() == "https"
+                            || (crate::is_loopback_http(&url) && n.origin() == url.origin())
+                    })
                     .ok_or_else(error::moved)?;
                 let host = next.host_str().unwrap_or_default().to_owned();
                 if next.origin() == url.origin() || below(&host, &candidate.site) {
@@ -426,10 +474,12 @@ fn site_of(host: &str) -> String {
     provider_of(host).map_or_else(|| host.to_owned(), |p| p.site.to_owned())
 }
 
-/// `href` on `base`, if it is HTTPS on `site` or a host below it.
+/// `href` on `base`, if it is HTTPS on `site` or a host below it (or same-origin loopback HTTP).
 fn in_site(base: &Url, href: &str, site: &str) -> Result<Url> {
     let url = base.join(href).map_err(|_| error::unreadable())?;
-    if url.scheme() != "https" || !url.host_str().is_some_and(|h| below(h, site)) {
+    let loopback_ok = crate::is_loopback_http(base) && url.origin() == base.origin();
+    let https_ok = url.scheme() == "https" && url.host_str().is_some_and(|h| below(h, site));
+    if !https_ok && !loopback_ok {
         return Err(error::other_host());
     }
     Ok(url)
@@ -567,5 +617,37 @@ mod tests {
         let saved = serde_json::json!({"quirks": {"may_miss_deletions": true}});
         let quirks = Quirks::from_discovered(&saved, &icloud);
         assert!(quirks.may_miss_deletions && !quirks.one_get_at_a_time);
+    }
+
+    #[test]
+    fn loopback_http_is_allowed_for_local_radicale_only() {
+        for url in [
+            "http://localhost:5232/",
+            "http://127.0.0.1:5232/admin/",
+            "http://[::1]:5232/",
+            "https://chronos.example.com/",
+            "https://chronos.example.com:5232/admin/",
+        ] {
+            assert!(Candidate::typed(url).is_some(), "expected ok: {url}");
+        }
+        assert!(crate::is_loopback_http(
+            &Url::parse("http://127.0.0.1:5232/").unwrap()
+        ));
+        assert!(crate::is_loopback_http(
+            &Url::parse("http://localhost:5232/").unwrap()
+        ));
+        assert!(crate::is_loopback_http(
+            &Url::parse("http://[::1]:5232/").unwrap()
+        ));
+        assert!(!crate::is_loopback_http(
+            &Url::parse("http://dav.north.example/").unwrap()
+        ));
+        assert!(!crate::is_loopback_http(
+            &Url::parse("https://127.0.0.1:5232/").unwrap()
+        ));
+        let base = Url::parse("http://127.0.0.1:5232/").unwrap();
+        assert!(in_site(&base, "/admin/", "127.0.0.1").is_ok());
+        assert!(in_site(&base, "http://127.0.0.1:9999/admin/", "127.0.0.1").is_err());
+        assert!(in_site(&base, "http://evil.example.net/admin/", "127.0.0.1").is_err());
     }
 }

@@ -431,7 +431,7 @@ impl Service {
         let address = address.trim();
         self.accounts_ref()
             .values()
-            .find(|a| a.address.eq_ignore_ascii_case(address))
+            .find(|a| a.has_mail() && a.address.eq_ignore_ascii_case(address))
             .cloned()
     }
 
@@ -441,9 +441,9 @@ impl Service {
         free_tone(&tones)
     }
 
-    /// Real mode with no Account: the app shows first-run setup.
+    /// Real mode with no mail Account: the app shows first-run setup.
     pub fn needs_setup(&self) -> bool {
-        !self.is_demo() && self.accounts_ref().is_empty()
+        !self.is_demo() && !self.accounts_ref().values().any(Account::has_mail)
     }
 
     /// Saves a new IMAP Account of `profile` (the chooser's or discovery's provider) with its
@@ -586,6 +586,7 @@ impl Service {
         self.accounts.send_modify(|map| {
             map.remove(&id);
         });
+        self.calendar_changed();
         self.backends.forget(id).await;
         if let Some(secrets) = &self.secrets {
             for kind in [

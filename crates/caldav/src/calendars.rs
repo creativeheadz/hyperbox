@@ -35,9 +35,14 @@ impl CalDav {
     /// holds only tasks or journals, an inbox, an outbox and an href on another host are left
     /// out.
     pub async fn calendars(&self) -> Result<Vec<Calendar>> {
+        let depth = if self.quirks.single_collection {
+            Depth::Zero
+        } else {
+            Depth::One
+        };
         let answer = self
             .dav
-            .propfind(&self.home, Depth::One, PROPS, Ask::SMALL)
+            .propfind(&self.home, depth, PROPS, Ask::SMALL)
             .await?;
         let multistatus = dav::multistatus(&answer)?;
         Ok(dav::responses(&multistatus)

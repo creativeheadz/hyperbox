@@ -400,7 +400,7 @@ impl<N: Notifier> Delivery<N> {
         }
         let name = owner
             .as_ref()
-            .filter(|_| service().accounts().len() > 1)
+            .filter(|_| service().accounts().iter().filter(|a| a.has_mail()).count() > 1)
             .map(|a| a.name.as_str());
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)

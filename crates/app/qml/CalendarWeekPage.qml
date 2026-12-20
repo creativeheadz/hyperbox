@@ -861,6 +861,7 @@ FocusScope {
     Connections {
         target: MailService
         function onAccountsJsonChanged() { root.reload() }
+        function onCalendarAccountsJsonChanged() { root.reload() }
         function onOfflineJsonChanged() {
             const offline = JSON.parse(MailService.offlineJson || "[]")
             for (const account of root.scopedAccounts) {
@@ -993,6 +994,7 @@ FocusScope {
         noticeFor: key => root.noticeFor(key)
         offPulses: root.offPulses
         onConnectRequested: key => root.startConsent(root.accounts.find(a => a.key === key))
+        onAddCaldavRequested: caldavDialog.openNew()
         sharedSelection: true
         openAccount: root.expandedAccount
         monthShown: root.navigationMonth
@@ -1342,6 +1344,7 @@ FocusScope {
                     browserUrl: root.consentUrl
                     openUrl: root.openUrl
                     onAddAccountRequested: root.addAccountRequested()
+                    onAddCaldavRequested: caldavDialog.openNew()
                     onShowAllRequested: root.chooseScope("")
                     onConnectRequested: (account, password) => root.startConsent(account, password)
                     onCancelRequested: weekModel.cancelConsent()
@@ -1463,6 +1466,16 @@ FocusScope {
         }
     }
     Toast { id: actionToast; parent: root }
+    CaldavDialog {
+        id: caldavDialog
+        onConnected: (id, name, cals) => {
+            root.reload()
+            actionToast.message = cals.length === 1
+                ? qsTr("Connected 1 calendar from %1").arg(name)
+                : qsTr("Connected %1 calendars from %2").arg(cals.length).arg(name)
+            actionToast.show()
+        }
+    }
     Toast {
         id: conflictToast
         parent: root

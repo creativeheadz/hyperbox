@@ -857,6 +857,22 @@ fn propfind(state: &DavState, path: &str, depth: u8) -> ResponseTemplate {
             ));
         }
         responses.push(response(path, &props, &[]));
+        if state.home.as_deref() == Some(path) && depth == 1 {
+            responses.push(response(
+                &format!("{path}inbox/"),
+                "<d:resourcetype><d:collection/><c:schedule-inbox/></d:resourcetype>",
+                &[],
+            ));
+            for (name, collection) in &state.collections {
+                // A name with a scheme is written as an absolute href.
+                let href = if name.contains("://") {
+                    name.clone()
+                } else {
+                    format!("{path}{name}")
+                };
+                responses.push(collection_response(&href, collection));
+            }
+        }
     } else if state.home.as_deref() == Some(path) {
         responses.push(response(
             path,
@@ -889,7 +905,12 @@ fn propfind(state: &DavState, path: &str, depth: u8) -> ResponseTemplate {
         if let (1, Some(status)) = (depth, collection.listing_status) {
             return ResponseTemplate::new(status);
         }
-        responses.push(collection_response(path, collection));
+        let extra = if depth == 0 {
+            principal_props(state)
+        } else {
+            String::new()
+        };
+        responses.push(collection_response_with(path, collection, &extra));
         if depth == 1 && !collection.listing_empty {
             let limit = collection.listing_limit.unwrap_or(usize::MAX);
             if collection.objects.len() > limit {
@@ -926,7 +947,12 @@ fn principal_props(state: &DavState) -> String {
 }
 
 fn collection_response(href: &str, c: &Collection) -> String {
+    collection_response_with(href, c, "")
+}
+
+fn collection_response_with(href: &str, c: &Collection, extra: &str) -> String {
     let mut found = String::from("<d:resourcetype><d:collection/><c:calendar/></d:resourcetype>");
+    found.push_str(extra);
     let mut missing = Vec::new();
     match &c.name {
         Some(name) => found.push_str(&format!("<d:displayname>{}</d:displayname>", esc(name))),

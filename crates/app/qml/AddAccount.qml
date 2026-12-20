@@ -73,8 +73,10 @@ Rectangle {
     // The calendar step: AccountSetup's `calendarFound` answer that needs the person ({ kind,
     // host, url }), or null.
     property var calendarProblem: null
-    // The calendar address the person types, and the calendar's own app password.
+    // The calendar address the person types, its user name (when it differs from mail), and its
+    // own app password.
     property string calendarUrl: ""
+    property string calendarUser: ""
     property string calendarPassword: ""
     // The running request: { url, own } (own: it sends the calendar's own password).
     property var calendarRequest: null
@@ -747,7 +749,8 @@ Rectangle {
         if (step === "manual") return password !== "" && imapHost.trim() !== "" && smtpHost.trim() !== "" && user.trim() !== ""
         if (step === "gmailPassword") return AccountSetup.isAddress(address) && appPasswordValid
         if (step === "proton" && bridge === "password") return password !== ""
-        if (step === "calendar") return calendarKind === "password" ? calendarPassword !== ""
+        if (step === "calendar") return calendarKind === "password"
+            ? calendarPassword !== "" && (preset !== "" || calendarUser.trim() !== "")
             : calendarKind === "offline" || calendarKind === "other_host" || calendarUrl.trim() !== ""
         return true
     }
@@ -764,6 +767,7 @@ Rectangle {
         case "google": openGmail("welcome"); break
         case "microsoft": continueWithMicrosoft(); break
         case "other": step = "address"; break
+        case "caldav": addAccountCaldavDialog.openNew(); break
         }
     }
 
@@ -1042,6 +1046,7 @@ Rectangle {
         if (!wantsCalendar) return save()
         calendarProblem = null
         calendarUrl = ""
+        calendarUser = checked ? checked.settings.user : ""
         calendarPassword = ""
         findCalendar(null, false)
     }
@@ -1051,7 +1056,14 @@ Rectangle {
     function findCalendar(url, own) {
         calendarRequest = { url: url, own: own }
         busy = "calendar"
-        const request = { address: address.trim(), user: checked.settings.user, profile: found.profile, url: url }
+        const customUser = own && calendarUser.trim() !== "" && calendarUser.trim() !== checked.settings.user
+        const request = {
+            address: address.trim(),
+            user: customUser ? calendarUser.trim() : checked.settings.user,
+            custom_user: customUser,
+            profile: found.profile,
+            url: url
+        }
         AccountSetup.findCalendar(JSON.stringify(request), own ? calendarPassword : password)
     }
 
@@ -1698,7 +1710,7 @@ Rectangle {
     }
 
     // Esc never saves: on a calendar card it does nothing (Skip saves the account).
-    Keys.onEscapePressed: if (step !== "calendar") {
+    Keys.onEscapePressed: if (step !== "calendar" && !addAccountCaldavDialog.open) {
         keyArrival = true
         back()
     }
@@ -2122,6 +2134,7 @@ Rectangle {
                 Layout.preferredWidth: 300
                 working: root.working
                 googleSignIn: root.googleSignIn
+                showCaldav: !root.firstRun
                 onPicked: key => root.pick(key)
             }
             // Google's warning steps, as a reminder while the person is on Google's pages.
@@ -2730,6 +2743,15 @@ Rectangle {
                     onTextChanged: root.calendarUrl = text
                 }
                 TextField {
+                    id: calendarUserField
+                    visible: root.shownView === "calendar" && root.calendarKind === "password" && root.preset === ""
+                    Layout.fillWidth: true
+                    label: qsTr("Calendar user name")
+                    readOnly: root.working || root.connected
+                    text: root.calendarUser
+                    onTextChanged: root.calendarUser = text
+                }
+                TextField {
                     id: calendarPasswordField
                     visible: root.shownView === "calendar" && root.calendarKind === "password"
                     Layout.fillWidth: true
@@ -2946,11 +2968,20 @@ Rectangle {
         onCard: true
     }
 
+    CaldavDialog {
+        id: addAccountCaldavDialog
+        onConnected: (id, name, calendars) => {
+            root.handedOff = true
+            root.added(name, calendars)
+        }
+    }
+
     // The chooser's three choices (artboard MailOnboard welcome): Google first and filled, then
     // Microsoft, then Other provider as a ghost.
     component ProviderButtons: ColumnLayout {
         property bool working: false
         property bool googleSignIn: true
+        property bool showCaldav: false
         readonly property alias google: google
         readonly property alias microsoft: microsoft
         readonly property alias other: other
@@ -2988,6 +3019,18 @@ Rectangle {
             text: qsTr("Other provider")
             enabled: !parent.working
             onClicked: parent.picked("other")
+        }
+        Button {
+            id: caldavChooserButton
+            objectName: "caldavChooserButton"
+            visible: parent.showCaldav
+            Layout.fillWidth: true
+            variant: "ghost"
+            size: "lg"
+            icon.name: "calendar"
+            text: qsTr("CalDAV calendar")
+            enabled: !parent.working
+            onClicked: parent.picked("caldav")
         }
     }
 

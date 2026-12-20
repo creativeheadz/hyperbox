@@ -4,9 +4,7 @@
 use hyperbox_auth::SecretKind;
 use hyperbox_booking::local;
 use hyperbox_booking::model::*;
-use hyperbox_core::contract::model::{
-    Account, CalendarBackend, CredentialRef, GrantId, MailBackend,
-};
+use hyperbox_core::contract::model::{Account, CalendarBackend, CredentialRef, GrantId};
 
 use super::{Kind, service};
 
@@ -219,10 +217,7 @@ pub(super) fn calendar_kind(account: &Account) -> Option<Kind> {
                 // A Fastmail sign-in token is not a login the service can use.
                 _ => return None,
             };
-            let user = match &account.mail.backend {
-                MailBackend::Imap(endpoint) => endpoint.user.clone(),
-                _ => account.address.clone(),
-            };
+            let user = crate::service::caldav::caldav_user(account);
             Some(Kind::CalDav {
                 url: home_set.clone(),
                 user,
